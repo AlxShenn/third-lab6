@@ -8,7 +8,7 @@
 using namespace std;
 
 const string CONN_STR =
-    "host=localhost port=5432 dbname=cafe_db user=postgres password=postgres";
+    "host=localhost port=5432 dbname=cafe_db user=postgres";
 
 const string QUERIES_DIR = "queries/";
 
@@ -50,10 +50,18 @@ void executeQuery(const string& sql) {
             cout << "OK. Rows affected: " << r.affected_rows() << "\n";
             return;
         }
-        for (auto col : r.columns()) cout << col.name() << "\t";
+
+        const pqxx::row& firstRow = r[0];
+        for (std::size_t c = 0; c < firstRow.size(); ++c) {
+            cout << firstRow[c].name() << "\t";
+        }
         cout << "\n";
-        for (auto row : r) {
-            for (auto field : row) cout << field.c_str() << "\t";
+
+        for (std::size_t i = 0; i < r.size(); ++i) {
+            const pqxx::row& row = r[i];
+            for (std::size_t j = 0; j < row.size(); ++j) {
+                cout << row[j].c_str() << "\t";
+            }
             cout << "\n";
         }
     } catch (const exception& e) {
