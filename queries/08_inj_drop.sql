@@ -1,0 +1,1 @@
+SELECT name FROM menu_items WHERE name = ''; DROP TABLE order_items; --';

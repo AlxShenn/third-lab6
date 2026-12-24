@@ -1,36 +1,89 @@
 #include <iostream>
+#include <fstream>
+#include <sstream>
 #include <string>
+#include <map>
+#include <stdexcept>
 #include <pqxx/pqxx>
-
 using namespace std;
 
 const string CONN_STR =
     "host=localhost port=5432 dbname=cafe_db user=postgres password=postgres";
 
-// Функция для выполнения запроса и вывода результата
+const string QUERIES_DIR = "queries/";
+
+struct QueryInfo {
+    string title;
+    string file;
+    bool showSql;
+};
+
+const map<int, QueryInfo> QUERIES = {
+    {1, {"Все доступные блюда с ценами",          "01_menu.sql",            false}},
+    {2, {"Средний чек по клиентам",               "02_avg_check.sql",       false}},
+    {3, {"Топ-3 блюда по количеству заказов",     "03_top3.sql",            false}},
+    {4, {"Клиенты без оплаченных заказов",        "04_no_paid.sql",         false}},
+    {5, {"Заказы со статусом и суммой > 200",     "05_orders_over_200.sql", false}},
+    {6, {"SQL-инъекция: всегда TRUE",             "06_inj_always_true.sql", true}},
+    {7, {"SQL-инъекция: UNION (кража телефонов)", "07_inj_union.sql",       true}},
+    {8, {"SQL-инъекция: DROP TABLE",              "08_inj_drop.sql",        true}},
+    {9, {"SQL-инъекция: обход пароля",            "09_inj_bypass.sql",      true}},
+};
+
+string readQueryFile(const string& fileName) {
+    ifstream in(QUERIES_DIR + fileName);
+    if (!in) {
+        throw runtime_error("Не удалось открыть файл: " + QUERIES_DIR + fileName);
+    }
+    stringstream buf;
+    buf << in.rdbuf();
+    return buf.str();
+}
+
 void executeQuery(const string& sql) {
     try {
         pqxx::connection conn(CONN_STR);
         pqxx::work tx(conn);
         pqxx::result r = tx.exec(sql);
         tx.commit();
-
         if (r.empty()) {
             cout << "OK. Rows affected: " << r.affected_rows() << "\n";
             return;
         }
-
-        // Печатаем заголовки
         for (auto col : r.columns()) cout << col.name() << "\t";
         cout << "\n";
-
-        // Печатаем строки
         for (auto row : r) {
             for (auto field : row) cout << field.c_str() << "\t";
             cout << "\n";
         }
     } catch (const exception& e) {
         cerr << "SQL ERROR: " << e.what() << "\n";
+    }
+}
+
+void runFileQuery(const QueryInfo& q) {
+    try {
+        string sql = readQueryFile(q.file);
+        if (q.showSql) {
+            cout << "Запрос:\n" << sql << "\n";
+        }
+        executeQuery(sql);
+    } catch (const exception& e) {
+        cerr << "ERROR: " << e.what() << "\n";
+    }
+}
+
+void runSafeParamQuery() {
+    try {
+        string sql = readQueryFile("10_safe_param.sql");
+        pqxx::connection conn(CONN_STR);
+        pqxx::work tx(conn);
+        string safeInput = "' OR '1'='1";
+        pqxx::result r = tx.exec_params(sql, safeInput);
+        tx.commit();
+        cout << "Защищено. Найдено строк: " << r.size() << "\n";
+    } catch (const exception& e) {
+        cerr << "ERROR: " << e.what() << "\n";
     }
 }
 
@@ -63,134 +116,20 @@ int main() {
             break;
         }
 
-        switch (choice) {
-        case 1:
-            cout << "\n--- 1. Все доступные блюда с ценами ---\n";
-            executeQuery(
-                "SELECT m.name, c.name AS category, m.price "
-                "FROM menu_items m "
-                "JOIN categories c ON c.id = m.category_id "
-                "WHERE m.available = TRUE "
-                "ORDER BY c.name, m.price DESC;"
-            );
-            break;
-
-        case 2:
-            cout << "\n--- 2. Средний чек по клиентам ---\n";
-            executeQuery(
-                "SELECT cl.name, COUNT(o.id) AS orders_count, "
-                "       COALESCE(SUM(oi.quantity * mi.price), 0) AS total_spent, "
-                "       COALESCE(AVG(oi.quantity * mi.price), 0) AS avg_check "
-                "FROM clients cl "
-                "LEFT JOIN orders o ON o.client_id = cl.id AND o.status = 'paid' "
-                "LEFT JOIN order_items oi ON oi.order_id = o.id "
-                "LEFT JOIN menu_items mi ON mi.id = oi.item_id "
-                "GROUP BY cl.id, cl.name "
-                "ORDER BY total_spent DESC;"
-            );
-            break;
-
-        case 3:
-            cout << "\n--- 3. Топ-3 блюда по количеству заказов ---\n";
-            executeQuery(
-                "SELECT mi.name, SUM(oi.quantity) AS total_ordered "
-                "FROM menu_items mi "
-                "JOIN order_items oi ON oi.item_id = mi.id "
-                "JOIN orders o ON o.id = oi.order_id "
-                "WHERE o.status <> 'cancelled' "
-                "GROUP BY mi.id, mi.name "
-                "ORDER BY total_ordered DESC "
-                "LIMIT 3;"
-            );
-            break;
-
-        case 4:
-            cout << "\n--- 4. Клиенты без оплаченных заказов ---\n";
-            executeQuery(
-                "SELECT cl.name, cl.phone "
-                "FROM clients cl "
-                "WHERE cl.id NOT IN ("
-                "  SELECT client_id FROM orders WHERE status = 'paid'"
-                ") ORDER BY cl.name;"
-            );
-            break;
-
-        case 5:
-            cout << "\n--- 5. Заказы со статусом и суммой > 200 ---\n";
-            executeQuery(
-                "SELECT o.id, cl.name, o.status, "
-                "       SUM(oi.quantity * mi.price) AS total "
-                "FROM orders o "
-                "JOIN clients cl ON cl.id = o.client_id "
-                "JOIN order_items oi ON oi.order_id = o.id "
-                "JOIN menu_items mi ON mi.id = oi.item_id "
-                "GROUP BY o.id, cl.name, o.status "
-                "HAVING SUM(oi.quantity * mi.price) > 200 "
-                "ORDER BY total DESC;"
-            );
-            break;
-
-        case 6:
-            cout << "\n--- 6. SQL-инъекция: всегда TRUE ---\n";
-            {
-                string userInput = "' OR '1'='1";
-                string sql = "SELECT name, price FROM menu_items WHERE name = '" + userInput + "';";
-                cout << "Запрос: " << sql << "\n";
-                executeQuery(sql);
-            }
-            break;
-
-        case 7:
-            cout << "\n--- 7. SQL-инъекция: UNION ---\n";
-            {
-                string userInput = "' UNION SELECT name, phone FROM clients --";
-                string sql = "SELECT name, price::text FROM menu_items WHERE name = '" + userInput + "';";
-                cout << "Запрос: " << sql << "\n";
-                executeQuery(sql);
-            }
-            break;
-
-        case 8:
-            cout << "\n--- 8. SQL-инъекция: DROP TABLE ---\n";
-            {
-                string userInput = "'; DROP TABLE order_items; --";
-                string sql = "SELECT name FROM menu_items WHERE name = '" + userInput + "';";
-                cout << "Запрос: " << sql << "\n";
-                executeQuery(sql);
-            }
-            break;
-
-        case 9:
-            cout << "\n--- 9. SQL-инъекция: обход пароля ---\n";
-            {
-                string userInput = "admin' --";
-                string sql = "SELECT name FROM clients WHERE phone = '" + userInput + "';";
-                cout << "Запрос: " << sql << "\n";
-                executeQuery(sql);
-            }
-            break;
-
-        case 10:
+        if (choice == 10) {
             cout << "\n--- 10. Защита: параметризованный запрос ---\n";
-            try {
-                pqxx::connection conn(CONN_STR);
-                pqxx::work tx(conn);
-                string safeInput = "' OR '1'='1";
-                pqxx::result r = tx.exec_params(
-                    "SELECT name, price FROM menu_items WHERE name = $1;",
-                    safeInput
-                );
-                tx.commit();
-                cout << "Защищено. Найдено строк: " << r.size() << "\n";
-            } catch (const exception& e) {
-                cerr << "SQL ERROR: " << e.what() << "\n";
-            }
-            break;
-
-        default:
-            cout << "Неверный номер. Введите от 0 до 10.\n";
-            break;
+            runSafeParamQuery();
+            continue;
         }
+
+        auto it = QUERIES.find(choice);
+        if (it == QUERIES.end()) {
+            cout << "Неверный номер. Введите от 0 до 10.\n";
+            continue;
+        }
+
+        cout << "\n--- " << choice << ". " << it->second.title << " ---\n";
+        runFileQuery(it->second);
     }
 
     return 0;

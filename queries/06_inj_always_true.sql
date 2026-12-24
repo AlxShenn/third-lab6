@@ -1,0 +1,1 @@
+SELECT name, price FROM menu_items WHERE name = '' OR '1'='1';
